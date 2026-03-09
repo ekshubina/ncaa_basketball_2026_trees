@@ -101,8 +101,22 @@ class MasseyFeatures:
             mean_map: pd.Series = team_stats["mean_rank"]
             std_map: pd.Series = team_stats["std_rank"]
             min_map: pd.Series = team_stats["min_rank"]
+
+            # H2a: Pivot top-3 individual systems to wide format (one column per system)
+            sys_s = massey_s[massey_s["SystemName"].isin(["POM", "SAG", "MAS"])]
+            if not sys_s.empty:
+                sys_pivot = sys_s.pivot_table(
+                    index="TeamID", columns="SystemName", values="OrdinalRank", aggfunc="mean"
+                )
+                sys_pivot.columns = [c.lower() + "_rank" for c in sys_pivot.columns]
+                pom_map: pd.Series = sys_pivot["pom_rank"] if "pom_rank" in sys_pivot.columns else pd.Series(dtype=float)
+                sag_map: pd.Series = sys_pivot["sag_rank"] if "sag_rank" in sys_pivot.columns else pd.Series(dtype=float)
+                mas_map: pd.Series = sys_pivot["mas_rank"] if "mas_rank" in sys_pivot.columns else pd.Series(dtype=float)
+            else:
+                pom_map = sag_map = mas_map = pd.Series(dtype=float)
         else:
             mean_map = std_map = min_map = pd.Series(dtype=float)
+            pom_map = sag_map = mas_map = pd.Series(dtype=float)
 
         result = pairs[["Season", "T1TeamID", "T2TeamID"]].copy()
 
@@ -126,9 +140,29 @@ class MasseyFeatures:
         result["massey_std_diff"] = result["t1_massey_std"] - result["t2_massey_std"]
         result["massey_min_diff"] = result["t1_massey_min"] - result["t2_massey_min"]
 
+        # H2b: Map POM/SAG/MAS ranks onto T1/T2 and compute diffs
+        result["t1_pom_rank"] = result["T1TeamID"].map(pom_map).fillna(0.0)
+        result["t2_pom_rank"] = result["T2TeamID"].map(pom_map).fillna(0.0)
+        result["t1_sag_rank"] = result["T1TeamID"].map(sag_map).fillna(0.0)
+        result["t2_sag_rank"] = result["T2TeamID"].map(sag_map).fillna(0.0)
+        result["t1_mas_rank"] = result["T1TeamID"].map(mas_map).fillna(0.0)
+        result["t2_mas_rank"] = result["T2TeamID"].map(mas_map).fillna(0.0)
+
+        massey_sys_cols = [
+            "t1_pom_rank", "t2_pom_rank",
+            "t1_sag_rank", "t2_sag_rank",
+            "t1_mas_rank", "t2_mas_rank",
+        ]
+        result.loc[is_womens, massey_sys_cols] = 0.0
+
+        result["massey_pom_diff"] = result["t1_pom_rank"] - result["t2_pom_rank"]
+        result["massey_sag_diff"] = result["t1_sag_rank"] - result["t2_sag_rank"]
+        result["massey_mas_diff"] = result["t1_mas_rank"] - result["t2_mas_rank"]
+
         return result[[
             "Season", "T1TeamID", "T2TeamID",
             "massey_mean_diff", "massey_std_diff", "massey_min_diff",
+            "massey_pom_diff", "massey_sag_diff", "massey_mas_diff",
         ]]
 
 
@@ -162,7 +196,10 @@ class BoxScoreFeatures:
         def compute_team_stats(df: pd.DataFrame) -> pd.DataFrame:
             """Aggregate per-team season stats from combined winning/losing perspectives."""
             if df.empty:
-                return pd.DataFrame(columns=["fg_pct", "assist_rate", "to_ratio", "net_pts"])
+                return pd.DataFrame(columns=[
+                    "fg_pct", "assist_rate", "to_ratio", "net_pts",
+                    "fg3_pct", "ft_pct", "def_reb", "blk", "stl", "pf",
+                ])
 
             win_side = pd.DataFrame({
                 "TeamID": df["WTeamID"].values,
@@ -171,6 +208,14 @@ class BoxScoreFeatures:
                 "Ast": df["WAst"].values,
                 "TO": df["WTO"].values,
                 "NetPts": (df["WScore"] - df["LScore"]).values,
+                "FGM3": df["WFGM3"].values,
+                "FGA3": df["WFGA3"].values,
+                "FTM": df["WFTM"].values,
+                "FTA": df["WFTA"].values,
+                "DR": df["WDR"].values,
+                "Blk": df["WBlk"].values,
+                "Stl": df["WStl"].values,
+                "PF": df["WPF"].values,
             })
             lose_side = pd.DataFrame({
                 "TeamID": df["LTeamID"].values,
@@ -179,6 +224,14 @@ class BoxScoreFeatures:
                 "Ast": df["LAst"].values,
                 "TO": df["LTO"].values,
                 "NetPts": (df["LScore"] - df["WScore"]).values,
+                "FGM3": df["LFGM3"].values,
+                "FGA3": df["LFGA3"].values,
+                "FTM": df["LFTM"].values,
+                "FTA": df["LFTA"].values,
+                "DR": df["LDR"].values,
+                "Blk": df["LBlk"].values,
+                "Stl": df["LStl"].values,
+                "PF": df["LPF"].values,
             })
             combined = pd.concat([win_side, lose_side], ignore_index=True)
 
@@ -189,6 +242,14 @@ class BoxScoreFeatures:
                 TO=("TO", "sum"),
                 TotalNetPts=("NetPts", "sum"),
                 Games=("NetPts", "count"),
+                FGM3=("FGM3", "sum"),
+                FGA3=("FGA3", "sum"),
+                FTM=("FTM", "sum"),
+                FTA=("FTA", "sum"),
+                DR=("DR", "sum"),
+                Blk=("Blk", "sum"),
+                Stl=("Stl", "sum"),
+                PF=("PF", "sum"),
             )
 
             safe_fga = agg["FGA"].replace(0, np.nan)
@@ -197,15 +258,45 @@ class BoxScoreFeatures:
             agg["to_ratio"] = agg["TO"] / safe_fga
             agg["net_pts"] = agg["TotalNetPts"] / agg["Games"].replace(0, np.nan)
 
-            return agg[["fg_pct", "assist_rate", "to_ratio", "net_pts"]].fillna(0.0)
+            safe_fga3 = agg["FGA3"].replace(0, np.nan)
+            safe_fta = agg["FTA"].replace(0, np.nan)
+            safe_games = agg["Games"].replace(0, np.nan)
+            agg["fg3_pct"] = agg["FGM3"] / safe_fga3
+            agg["ft_pct"] = agg["FTM"] / safe_fta
+            agg["def_reb"] = agg["DR"] / safe_games
+            agg["blk"] = agg["Blk"] / safe_games
+            agg["stl"] = agg["Stl"] / safe_games
+            agg["pf"] = agg["PF"] / safe_games
+
+            return agg[[
+                "fg_pct", "assist_rate", "to_ratio", "net_pts",
+                "fg3_pct", "ft_pct", "def_reb", "blk", "stl", "pf",
+            ]].fillna(0.0)
 
         m_stats = compute_team_stats(m_df_s)
         w_stats = compute_team_stats(w_df_s)
 
+        # H4a: Late-season form (DayNum 103–132, last ~4 weeks of regular season)
+        m_late_df_s = data["m_detailed"][
+            (data["m_detailed"]["Season"] == season)
+            & (data["m_detailed"]["DayNum"] >= 103)
+            & (data["m_detailed"]["DayNum"] <= 132)
+        ]
+        w_late_df_s = data["w_detailed"][
+            (data["w_detailed"]["Season"] == season)
+            & (data["w_detailed"]["DayNum"] >= 103)
+            & (data["w_detailed"]["DayNum"] <= 132)
+        ]
+        m_late_stats = compute_team_stats(m_late_df_s)
+        w_late_stats = compute_team_stats(w_late_df_s)
+
         result = pairs[["Season", "T1TeamID", "T2TeamID"]].copy()
         is_womens = result["T1TeamID"] >= _WOMENS_ID_THRESHOLD
 
-        for stat in ["fg_pct", "assist_rate", "to_ratio", "net_pts"]:
+        for stat in [
+            "fg_pct", "assist_rate", "to_ratio", "net_pts",
+            "fg3_pct", "ft_pct", "def_reb", "blk", "stl", "pf",
+        ]:
             m_col = m_stats[stat] if (not m_stats.empty and stat in m_stats.columns) else pd.Series(dtype=float)
             w_col = w_stats[stat] if (not w_stats.empty and stat in w_stats.columns) else pd.Series(dtype=float)
 
@@ -221,10 +312,31 @@ class BoxScoreFeatures:
 
             result[f"{stat}_diff"] = result[f"t1_{stat}"] - result[f"t2_{stat}"]
 
-        return result[[
+        return_cols = [
             "Season", "T1TeamID", "T2TeamID",
             "fg_pct_diff", "assist_rate_diff", "to_ratio_diff", "net_pts_diff",
-        ]]
+            "fg3_pct_diff", "ft_pct_diff", "def_reb_diff", "blk_diff", "stl_diff", "pf_diff",
+        ]
+
+        # H4c: Late-season form diff columns
+        if self.config.get("features", {}).get("use_late_season_form", True):
+            for stat, alias in [("fg_pct", "late_fg_pct"), ("net_pts", "late_net_pts")]:
+                m_col = m_late_stats[stat] if (not m_late_stats.empty and stat in m_late_stats.columns) else pd.Series(dtype=float)
+                w_col = w_late_stats[stat] if (not w_late_stats.empty and stat in w_late_stats.columns) else pd.Series(dtype=float)
+
+                result[f"t1_{alias}"] = result["T1TeamID"].map(m_col).fillna(0.0)
+                result.loc[is_womens, f"t1_{alias}"] = (
+                    result.loc[is_womens, "T1TeamID"].map(w_col).fillna(0.0)
+                )
+                result[f"t2_{alias}"] = result["T2TeamID"].map(m_col).fillna(0.0)
+                result.loc[is_womens, f"t2_{alias}"] = (
+                    result.loc[is_womens, "T2TeamID"].map(w_col).fillna(0.0)
+                )
+                result[f"{alias}_diff"] = result[f"t1_{alias}"] - result[f"t2_{alias}"]
+
+            return_cols += ["late_fg_pct_diff", "late_net_pts_diff"]
+
+        return result[return_cols]
 
 
 class TourneyHistoryFeatures:
@@ -346,6 +458,130 @@ class TourneyHistoryFeatures:
         return result[diff_cols]
 
 
+class CoachHistoryFeatures:
+    """Compute career tournament history features for each team's current head coach (Men's only)."""
+
+    def __init__(self, config: dict) -> None:
+        self.config = config
+
+    def transform(self, data: DataBundle, pairs: pd.DataFrame, season: int) -> pd.DataFrame:
+        """Return 3 diff features based on the current head coach's career tourney record.
+
+        For Men's teams, identifies the head coach for the given season (using
+        FirstDayNum <= 133 <= LastDayNum), then aggregates that coach's career
+        tournament record across ALL programs from seasons strictly < `season`.
+
+        Features per team before differencing:
+          coach_tourney_appearances  — distinct seasons where coach's team had >= 1 tourney game
+          coach_win_rate             — career tourney wins / career tourney games (0.0 if no history)
+          coach_ff_count             — seasons where coach's team won >= 5 tourney games
+
+        Women's pairs receive zeros — coach data not available for Women's.
+        Includes leakage guard: only Season < current season is used.
+        """
+        coaches = data["m_coaches"]
+
+        # Current season head coaches: coach active on tourney selection day (DayNum 133)
+        current_coaches = coaches[
+            (coaches["Season"] == season)
+            & (coaches["FirstDayNum"] <= 133)
+            & (coaches["LastDayNum"] >= 133)
+        ]
+        team_to_coach: dict = (
+            current_coaches.groupby("TeamID")["CoachName"].first().to_dict()
+        )
+
+        # Leakage guard: only historical seasons (strict Season < season)
+        tourney = data["m_tourney_compact"]
+        hist_tourney = tourney[tourney["Season"] < season]
+
+        # Coach lookup for historical seasons: coach active at tourney selection day
+        hist_coaches = coaches[
+            (coaches["Season"] < season)
+            & (coaches["FirstDayNum"] <= 133)
+            & (coaches["LastDayNum"] >= 133)
+        ]
+        coach_lookup = hist_coaches.groupby(["Season", "TeamID"])["CoachName"].first()
+
+        if not hist_tourney.empty and not hist_coaches.empty:
+            # Build flat rows: (Season, TeamID, is_win) for W and L sides
+            w_games = hist_tourney[["Season", "WTeamID"]].copy().rename(columns={"WTeamID": "TeamID"})
+            w_games["is_win"] = 1
+            l_games = hist_tourney[["Season", "LTeamID"]].copy().rename(columns={"LTeamID": "TeamID"})
+            l_games["is_win"] = 0
+
+            all_coach_games = pd.concat([w_games, l_games], ignore_index=True)
+            all_coach_games = all_coach_games.join(coach_lookup.rename("CoachName"), on=["Season", "TeamID"])
+            all_coach_games = all_coach_games.dropna(subset=["CoachName"])
+
+            # Season win counts per coach (for ff_count)
+            season_wins = (
+                all_coach_games[all_coach_games["is_win"] == 1]
+                .groupby(["Season", "CoachName"])
+                .size()
+                .reset_index(name="season_win_count")
+            )
+
+            # Career aggregates per coach
+            agg = all_coach_games.groupby("CoachName").agg(
+                career_appearances=("Season", "nunique"),
+                total_wins=("is_win", "sum"),
+                total_games=("is_win", "count"),
+            )
+            agg["career_win_rate"] = (
+                agg["total_wins"] / agg["total_games"].replace(0, np.nan)
+            ).fillna(0.0)
+
+            # ff_count: seasons where coach's team won >= 5 tourney games
+            ff_count = (
+                season_wins[season_wins["season_win_count"] >= 5]
+                .groupby("CoachName")
+                .size()
+                .rename("career_ff_count")
+            )
+            agg = agg.join(ff_count).fillna(0.0)
+
+            career_appearances = agg["career_appearances"]
+            career_win_rate = agg["career_win_rate"]
+            career_ff_count = agg["career_ff_count"]
+        else:
+            career_appearances = pd.Series(dtype=float)
+            career_win_rate = pd.Series(dtype=float)
+            career_ff_count = pd.Series(dtype=float)
+
+        result = pairs[["Season", "T1TeamID", "T2TeamID"]].copy()
+        is_womens = result["T1TeamID"] >= _WOMENS_ID_THRESHOLD
+
+        for team_col, prefix in [("T1TeamID", "t1"), ("T2TeamID", "t2")]:
+            coach_series = result[team_col].map(team_to_coach)
+            result[f"{prefix}_coach_appearances"] = coach_series.map(career_appearances).fillna(0.0)
+            result[f"{prefix}_coach_win_rate"] = coach_series.map(career_win_rate).fillna(0.0)
+            result[f"{prefix}_coach_ff_count"] = coach_series.map(career_ff_count).fillna(0.0)
+
+        # Force zeros for Women's pairs — coach data not available for Women's
+        womens_cols = [
+            "t1_coach_appearances", "t2_coach_appearances",
+            "t1_coach_win_rate", "t2_coach_win_rate",
+            "t1_coach_ff_count", "t2_coach_ff_count",
+        ]
+        result.loc[is_womens, womens_cols] = 0.0
+
+        result["coach_tourney_appearances_diff"] = (
+            result["t1_coach_appearances"] - result["t2_coach_appearances"]
+        )
+        result["coach_win_rate_diff"] = (
+            result["t1_coach_win_rate"] - result["t2_coach_win_rate"]
+        )
+        result["coach_ff_count_diff"] = (
+            result["t1_coach_ff_count"] - result["t2_coach_ff_count"]
+        )
+
+        return result[[
+            "Season", "T1TeamID", "T2TeamID",
+            "coach_tourney_appearances_diff", "coach_win_rate_diff", "coach_ff_count_diff",
+        ]]
+
+
 def build_features(
     data: DataBundle,
     pairs: pd.DataFrame,
@@ -409,6 +645,11 @@ def build_features(
         if feature_flags.get("use_tourney_history", True):
             feature_dfs.append(
                 TourneyHistoryFeatures(config).transform(data, season_pairs, season)
+            )
+
+        if feature_flags.get("use_coach_history", True):
+            feature_dfs.append(
+                CoachHistoryFeatures(config).transform(data, season_pairs, season)
             )
 
         # Merge each feature group onto the base frame

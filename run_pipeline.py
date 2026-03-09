@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """
 NCAA Basketball 2026 - Baseline Pipeline Orchestrator
-Usage: python run_pipeline.py --config configs/baseline.yaml
+Usage: python run_pipeline.py --config configs/baseline.yaml [--note "description"]
 """
 
 import argparse
+import json
+import os
 import sys
 import time
+from datetime import datetime, timezone
 
 import pandas as pd
 import yaml
@@ -61,7 +64,14 @@ def main() -> None:
         default="configs/baseline.yaml",
         help="Path to YAML config file (default: configs/baseline.yaml)",
     )
+    parser.add_argument(
+        "--note",
+        default="",
+        help="Optional annotation saved with this run in the history log.",
+    )
     args = parser.parse_args()
+
+    pipeline_start = time.time()
 
     with open(args.config, "r") as f:
         config = yaml.safe_load(f)
@@ -87,6 +97,7 @@ def main() -> None:
     try:
         t0 = time.time()
         training_pairs = build_training_pairs(data, config)
+        n_training_pairs = len(training_pairs)
         print(f"  Training pairs shape: {training_pairs.shape}")
         print(f"  [{time.time() - t0:.1f}s]")
     except Exception as exc:
@@ -100,6 +111,7 @@ def main() -> None:
     try:
         t0 = time.time()
         feature_matrix = build_features(data, training_pairs, config, label_col="label")
+        feature_matrix_shape = list(feature_matrix.shape)
         print(f"  Feature matrix shape: {feature_matrix.shape}")
         print(f"  Columns: {list(feature_matrix.columns)}")
         print(f"  [{time.time() - t0:.1f}s]")
@@ -113,7 +125,7 @@ def main() -> None:
     print("\n=== Stage 4: Train & Evaluate ===")
     try:
         t0 = time.time()
-        model, mean_brier, feature_cols = train_and_evaluate(feature_matrix, config)
+        model, mean_brier, feature_cols, fold_briers = train_and_evaluate(feature_matrix, config)
         print(f"  [{time.time() - t0:.1f}s]")
     except Exception as exc:
         print(f"ERROR in Stage 4: {exc}")
@@ -123,13 +135,39 @@ def main() -> None:
     # Stage 5 — Write Submission
     # ------------------------------------------------------------------
     print("\n=== Stage 5: Write Submission ===")
+    submission_file = ""
     try:
         t0 = time.time()
-        write_submission(model, feature_cols, data, config)
+        submission_file = write_submission(model, feature_cols, data, config)
         print(f"  [{time.time() - t0:.1f}s]")
     except Exception as exc:
         print(f"ERROR in Stage 5: {exc}")
         sys.exit(1)
+
+    # ------------------------------------------------------------------
+    # Log run to history
+    # ------------------------------------------------------------------
+    wall_time = round(time.time() - pipeline_start, 1)
+    run_record = {
+        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "note": args.note,
+        "config": args.config,
+        "mean_brier": round(mean_brier, 6),
+        "fold_briers": [round(b, 6) for b in fold_briers],
+        "features": feature_cols,
+        "feature_flags": config.get("features", {}),
+        "model_params": config.get("model", {}),
+        "cv_folds": config.get("cv_folds", 5),
+        "training_pairs": n_training_pairs,
+        "feature_matrix_shape": feature_matrix_shape,
+        "wall_time_s": wall_time,
+        "submission_file": submission_file,
+    }
+    os.makedirs("outputs", exist_ok=True)
+    history_path = os.path.join("outputs", "run_history.jsonl")
+    with open(history_path, "a") as fh:
+        fh.write(json.dumps(run_record) + "\n")
+    print(f"  Run logged to {history_path}")
 
     # ------------------------------------------------------------------
     # Final Check

@@ -42,7 +42,7 @@ def write_submission(model, feature_cols: list, data: dict, config: dict) -> Pat
     feature_matrix = build_features(data, inference_pairs, config, label_col=None)
 
     # Select only the columns used during training, preserving order
-    X_inf = feature_matrix[feature_cols].values
+    X_inf = feature_matrix[feature_cols]
 
     # Predict P(T1 wins) and clip to avoid extreme log-loss penalty
     proba = model.predict_proba(X_inf)[:, 1]

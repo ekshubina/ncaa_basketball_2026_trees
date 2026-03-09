@@ -5,16 +5,17 @@ features:
   use_box_score: true
   use_tourney_history: true
   use_coach_history: true
+  use_late_season_form: true
 
 tourney_history_window: 5
 
 model:
   split_gender: false
-  n_estimators: 500
+  n_estimators: 300
   learning_rate: 0.05
   max_depth: 6
   num_leaves: 31
-  min_child_samples: 20
+  min_child_samples: 30
   subsample: 0.8
   colsample_bytree: 0.8
   reg_alpha: 0.1

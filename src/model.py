@@ -12,7 +12,7 @@ def train_and_evaluate(feature_matrix: pd.DataFrame, config: dict) -> tuple:
     Stratification is done on seed_bucket = (t1_seed // 4).clip(0, 4).fillna(4),
     which groups seeds 1-4, 5-8, 9-12, 13-16 into buckets 0-3 (4 = missing).
 
-    Returns (fitted_model, mean_cv_brier_score, feature_cols).
+    Returns (fitted_model, mean_cv_brier_score, feature_cols, fold_briers).
     """
     _EXCLUDED = {"Season", "T1TeamID", "T2TeamID", "label", "seed_bucket"}
 
@@ -28,7 +28,7 @@ def train_and_evaluate(feature_matrix: pd.DataFrame, config: dict) -> tuple:
         if c not in _EXCLUDED and pd.api.types.is_numeric_dtype(df[c])
     ]
 
-    X = df[feature_cols].values
+    X = df[feature_cols]
     y = df["label"].values
     groups = df["seed_bucket"].values
 
@@ -55,7 +55,7 @@ def train_and_evaluate(feature_matrix: pd.DataFrame, config: dict) -> tuple:
 
     brier_scores = []
     for fold, (train_idx, val_idx) in enumerate(skf.split(X, np.asarray(groups))):
-        X_train, X_val = X[train_idx], X[val_idx]
+        X_train, X_val = X.iloc[train_idx], X.iloc[val_idx]
         y_train, y_val = y[train_idx], y[val_idx]
 
         fold_model = lgb.LGBMClassifier(**lgbm_params)
@@ -70,6 +70,6 @@ def train_and_evaluate(feature_matrix: pd.DataFrame, config: dict) -> tuple:
     print(f"  Mean CV Brier: {mean_brier:.4f}")
 
     final_model = lgb.LGBMClassifier(**lgbm_params)
-    final_model.fit(X, y)
+    final_model.fit(X, y)  # X is a DataFrame — column names preserved
 
-    return final_model, mean_brier, feature_cols
+    return final_model, mean_brier, feature_cols, brier_scores
