@@ -1,6 +1,9 @@
 # Virtual environment
 .venv/
 
+# Pipeline outputs
+outputs/
+
 # Python
 __pycache__/
 *.py[cod]

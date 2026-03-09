@@ -1,0 +1,27 @@
+data_dir: data/
+
+features:
+  use_massey: true
+  use_box_score: true
+  use_tourney_history: true
+  use_coach_history: true
+
+tourney_history_window: 5
+
+model:
+  split_gender: false
+  n_estimators: 500
+  learning_rate: 0.05
+  max_depth: 6
+  num_leaves: 31
+  min_child_samples: 20
+  subsample: 0.8
+  colsample_bytree: 0.8
+  reg_alpha: 0.1
+  reg_lambda: 1.0
+
+cv_folds: 5
+random_seed: 42
+submission_stage: 1
+warn_threshold: 0.1930
+cache_features: false

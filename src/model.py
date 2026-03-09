@@ -1,0 +1,75 @@
+import pandas as pd
+import numpy as np
+from sklearn.model_selection import StratifiedKFold
+from sklearn.metrics import brier_score_loss
+import lightgbm as lgb
+
+
+def train_and_evaluate(feature_matrix: pd.DataFrame, config: dict) -> tuple:
+    """
+    Train LGBMClassifier with stratified CV.
+
+    Stratification is done on seed_bucket = (t1_seed // 4).clip(0, 4).fillna(4),
+    which groups seeds 1-4, 5-8, 9-12, 13-16 into buckets 0-3 (4 = missing).
+
+    Returns (fitted_model, mean_cv_brier_score, feature_cols).
+    """
+    _EXCLUDED = {"Season", "T1TeamID", "T2TeamID", "label", "seed_bucket"}
+
+    df = feature_matrix.copy()
+
+    # Build stratification column
+    df["seed_bucket"] = (
+        df["t1_seed"].div(4).apply(np.floor).clip(0, 4).fillna(4).astype(int)
+    )
+
+    feature_cols = [
+        c for c in df.columns
+        if c not in _EXCLUDED and pd.api.types.is_numeric_dtype(df[c])
+    ]
+
+    X = df[feature_cols].values
+    y = df["label"].values
+    groups = df["seed_bucket"].values
+
+    model_cfg = config.get("model", {})
+    lgbm_params = {
+        "n_estimators": model_cfg.get("n_estimators", 500),
+        "learning_rate": model_cfg.get("learning_rate", 0.05),
+        "max_depth": model_cfg.get("max_depth", 6),
+        "num_leaves": model_cfg.get("num_leaves", 31),
+        "min_child_samples": model_cfg.get("min_child_samples", 20),
+        "subsample": model_cfg.get("subsample", 0.8),
+        "colsample_bytree": model_cfg.get("colsample_bytree", 0.8),
+        "reg_alpha": model_cfg.get("reg_alpha", 0.1),
+        "reg_lambda": model_cfg.get("reg_lambda", 1.0),
+        "random_state": config.get("random_seed", 42),
+        "verbose": -1,
+    }
+
+    skf = StratifiedKFold(
+        n_splits=config.get("cv_folds", 5),
+        shuffle=True,
+        random_state=config.get("random_seed", 42),
+    )
+
+    brier_scores = []
+    for fold, (train_idx, val_idx) in enumerate(skf.split(X, np.asarray(groups))):
+        X_train, X_val = X[train_idx], X[val_idx]
+        y_train, y_val = y[train_idx], y[val_idx]
+
+        fold_model = lgb.LGBMClassifier(**lgbm_params)
+        fold_model.fit(X_train, y_train)
+
+        y_prob = np.asarray(fold_model.predict_proba(X_val))[:, 1]
+        brier = brier_score_loss(y_val, y_prob)
+        brier_scores.append(brier)
+        print(f"  Fold {fold + 1}: Brier = {brier:.4f}")
+
+    mean_brier = float(np.mean(brier_scores))
+    print(f"  Mean CV Brier: {mean_brier:.4f}")
+
+    final_model = lgb.LGBMClassifier(**lgbm_params)
+    final_model.fit(X, y)
+
+    return final_model, mean_brier, feature_cols
