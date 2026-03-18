@@ -12,6 +12,7 @@ import time
 from datetime import datetime, timezone
 
 import pandas as pd
+import numpy as np
 import yaml
 
 from src.data_loader import load_data, DataBundle
@@ -144,6 +145,19 @@ def main() -> None:
         print(f"ERROR in Stage 4: {exc}")
         sys.exit(1)
 
+    # Feature importance (gain) printout
+    try:
+        importances = model._lgbm.booster_.feature_importance(importance_type="gain")
+        sorted_idx = np.argsort(importances)[::-1]
+        top_gain = importances[sorted_idx[0]] if len(sorted_idx) > 0 else 1
+        print("\n=== Feature Importances (gain) ===")
+        for rank, idx in enumerate(sorted_idx, 1):
+            pct = 100.0 * importances[idx] / max(top_gain, 1)
+            flag = "  *** PRUNE CANDIDATE" if pct < 1.0 else ""
+            print(f"  {rank:2d}. {feature_cols[idx]:<35s} {importances[idx]:8.1f} ({pct:.1f}%){flag}")
+    except Exception as exc:
+        print(f"  (Feature importance unavailable: {exc})")
+
     # ------------------------------------------------------------------
     # Stage 5 — Write Submission
     # ------------------------------------------------------------------
@@ -161,6 +175,12 @@ def main() -> None:
     # Log run to history
     # ------------------------------------------------------------------
     wall_time = round(time.time() - pipeline_start, 1)
+    try:
+        raw_importances = model._lgbm.booster_.feature_importance(importance_type="gain")
+        feature_importances_dict = dict(zip(feature_cols, [float(v) for v in raw_importances]))
+    except Exception:
+        feature_importances_dict = {}
+
     run_record = {
         "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "note": args.note,
@@ -175,6 +195,7 @@ def main() -> None:
         "feature_matrix_shape": feature_matrix_shape,
         "wall_time_s": wall_time,
         "submission_file": str(submission_file),
+        "feature_importances": feature_importances_dict,
     }
     os.makedirs("outputs", exist_ok=True)
     history_path = os.path.join("outputs", "run_history.jsonl")

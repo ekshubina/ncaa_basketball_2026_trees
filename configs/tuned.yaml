@@ -6,6 +6,8 @@ features:
   use_coach_history: true
   use_late_season_form: true
   use_win_rate: true
+  use_conf_tourney: true
+  massey_top_n_systems: 0
 tourney_history_window: 5
 model:
   split_gender: false
@@ -18,6 +20,7 @@ model:
   colsample_bytree: 0.7527709689713322
   reg_alpha: 0.1
   reg_lambda: 2.062388306821944
+  use_recency_weights: true
 cv_folds: 5
 random_seed: 42
 submission_stage: 1

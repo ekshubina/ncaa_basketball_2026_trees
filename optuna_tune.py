@@ -39,12 +39,14 @@ def objective(trial: optuna.Trial, X, y, groups, cv_folds: int, random_seed: int
         "num_leaves": trial.suggest_int("num_leaves", 15, 63),
         "learning_rate": trial.suggest_float("learning_rate", 0.01, 0.1, log=True),
         "min_child_samples": trial.suggest_int("min_child_samples", 5, 25),
-        "n_estimators": trial.suggest_int("n_estimators", 150, 600),
+        "n_estimators": trial.suggest_int("n_estimators", 150, 800),
         "subsample": trial.suggest_float("subsample", 0.6, 1.0),
         "colsample_bytree": trial.suggest_float("colsample_bytree", 0.6, 1.0),
         "reg_lambda": trial.suggest_float("reg_lambda", 0.1, 5.0, log=True),
-        "max_depth": 6,
-        "reg_alpha": 0.1,
+        "max_depth": trial.suggest_int("max_depth", 4, 8),
+        "reg_alpha": trial.suggest_float("reg_alpha", 0.01, 1.0, log=True),
+        "min_split_gain": trial.suggest_float("min_split_gain", 0.0, 0.1),
+        "bagging_freq": trial.suggest_int("bagging_freq", 1, 10),
         "random_state": random_seed,
         "verbose": -1,
     }
@@ -65,7 +67,7 @@ def objective(trial: optuna.Trial, X, y, groups, cv_folds: int, random_seed: int
 def main() -> None:
     parser = argparse.ArgumentParser(description="Optuna hyperparameter search")
     parser.add_argument("--config", default="configs/baseline.yaml")
-    parser.add_argument("--n-trials", type=int, default=100)
+    parser.add_argument("--n-trials", type=int, default=150)
     parser.add_argument("--output", default="configs/tuned.yaml",
                         help="Path to write the tuned YAML config")
     args = parser.parse_args()
@@ -84,6 +86,7 @@ def main() -> None:
     feature_matrix["seed_bucket"] = (
         feature_matrix["t1_seed"].div(4).apply(np.floor).clip(0, 4).fillna(4).astype(int)
     )
+    _EXCLUDED.update(config.get("disabled_features", []))
     feature_cols = [
         c for c in feature_matrix.columns
         if c not in _EXCLUDED and __import__("pandas").api.types.is_numeric_dtype(feature_matrix[c])
@@ -113,9 +116,7 @@ def main() -> None:
     # Write tuned config
     tuned_config = deepcopy(config)
     tuned_config["model"].update(best.params)
-    # Fill in fixed params that weren't searched
-    tuned_config["model"].setdefault("max_depth", 6)
-    tuned_config["model"].setdefault("reg_alpha", 0.1)
+    # max_depth and reg_alpha are now searched, no setdefault needed
 
     with open(args.output, "w") as f:
         yaml.dump(tuned_config, f, default_flow_style=False, sort_keys=False)

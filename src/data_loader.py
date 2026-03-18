@@ -25,6 +25,7 @@ _CSV_MAP: dict[str, str] = {
     "m_coaches": "MTeamCoaches.csv",
     "m_teams": "MTeams.csv",
     "w_teams": "WTeams.csv",
+    "m_conf_tourney": "MConferenceTourneyGames.csv",
     "submission_stage1": "SampleSubmissionStage1.csv",
     "submission_stage2": "SampleSubmissionStage2.csv",
 }

@@ -33,6 +33,7 @@ def train_and_evaluate(feature_matrix: pd.DataFrame, config: dict) -> tuple:
     Returns (fitted_model, mean_cv_brier_score, feature_cols, fold_briers).
     """
     _EXCLUDED = {"Season", "T1TeamID", "T2TeamID", "label", "seed_bucket"}
+    _EXCLUDED.update(config.get("disabled_features", []))
 
     df = feature_matrix.copy()
 
@@ -49,6 +50,13 @@ def train_and_evaluate(feature_matrix: pd.DataFrame, config: dict) -> tuple:
     X = df[feature_cols]
     y = df["label"].values
     groups = df["seed_bucket"].values
+
+    use_recency_weights = config.get("model", {}).get("use_recency_weights", False)
+    if use_recency_weights:
+        season_min = df["Season"].min()
+        sample_weight = (1.0 + 0.1 * (df["Season"] - season_min)).values
+    else:
+        sample_weight = None
 
     model_cfg = config.get("model", {})
     lgbm_params = {
@@ -77,7 +85,10 @@ def train_and_evaluate(feature_matrix: pd.DataFrame, config: dict) -> tuple:
         y_train, y_val = y[train_idx], y[val_idx]
 
         fold_model = lgb.LGBMClassifier(**lgbm_params)
-        fold_model.fit(X_train, y_train)
+        fold_model.fit(
+            X_train, y_train,
+            sample_weight=sample_weight[train_idx] if sample_weight is not None else None,
+        )
 
         y_prob = np.asarray(fold_model.predict_proba(X_val))[:, 1]
         brier = brier_score_loss(y_val, y_prob)
@@ -88,7 +99,7 @@ def train_and_evaluate(feature_matrix: pd.DataFrame, config: dict) -> tuple:
     print(f"  Mean CV Brier: {mean_brier:.4f}")
 
     final_model = lgb.LGBMClassifier(**lgbm_params)
-    final_model.fit(X, y)  # X is a DataFrame — column names preserved
+    final_model.fit(X, y, sample_weight=sample_weight)  # X is a DataFrame — column names preserved
 
     # Isotonic calibration on full training set (cv='prefit' equivalent for sklearn 1.6+)
     raw_proba = np.asarray(final_model.predict_proba(X))[:, 1]
