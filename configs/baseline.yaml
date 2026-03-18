@@ -6,6 +6,7 @@ features:
   use_tourney_history: true
   use_coach_history: true
   use_late_season_form: true
+  use_win_rate: true
 
 tourney_history_window: 5
 
@@ -15,7 +16,7 @@ model:
   learning_rate: 0.05
   max_depth: 6
   num_leaves: 31
-  min_child_samples: 30
+  min_child_samples: 15
   subsample: 0.8
   colsample_bytree: 0.8
   reg_alpha: 0.1

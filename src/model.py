@@ -2,7 +2,25 @@ import pandas as pd
 import numpy as np
 from sklearn.model_selection import StratifiedKFold
 from sklearn.metrics import brier_score_loss
+from sklearn.isotonic import IsotonicRegression
 import lightgbm as lgb
+
+
+class _IsotonicCalibratedModel:
+    """Thin wrapper: fitted LightGBM + isotonic regression calibrator.
+
+    Equivalent to CalibratedClassifierCV(cv='prefit', method='isotonic'),
+    which was removed in scikit-learn 1.6+.
+    """
+
+    def __init__(self, lgbm_model, isotonic_reg: IsotonicRegression) -> None:
+        self._lgbm = lgbm_model
+        self._iso = isotonic_reg
+
+    def predict_proba(self, X):
+        raw = np.asarray(self._lgbm.predict_proba(X))[:, 1]
+        calibrated = self._iso.predict(raw)
+        return np.column_stack([1 - calibrated, calibrated])
 
 
 def train_and_evaluate(feature_matrix: pd.DataFrame, config: dict) -> tuple:
@@ -72,4 +90,10 @@ def train_and_evaluate(feature_matrix: pd.DataFrame, config: dict) -> tuple:
     final_model = lgb.LGBMClassifier(**lgbm_params)
     final_model.fit(X, y)  # X is a DataFrame — column names preserved
 
-    return final_model, mean_brier, feature_cols, brier_scores
+    # Isotonic calibration on full training set (cv='prefit' equivalent for sklearn 1.6+)
+    raw_proba = np.asarray(final_model.predict_proba(X))[:, 1]
+    iso_reg = IsotonicRegression(out_of_bounds="clip")
+    iso_reg.fit(raw_proba, y)
+    calibrated = _IsotonicCalibratedModel(final_model, iso_reg)
+
+    return calibrated, mean_brier, feature_cols, brier_scores

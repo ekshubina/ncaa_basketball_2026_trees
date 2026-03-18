@@ -46,11 +46,24 @@ def build_training_pairs(data: DataBundle, config: dict) -> pd.DataFrame:
         })
         frames.append(pairs)
 
-    result = pd.concat(frames, ignore_index=True)
+    canonical = pd.concat(frames, ignore_index=True)
+
+    # Symmetric pairs: mirror every row so the model sees both orderings.
+    # All feature diffs will be sign-flipped, enforcing exact 50/50 class balance.
+    mirror = pd.DataFrame({
+        "Season": canonical["Season"].values,
+        "T1TeamID": canonical["T2TeamID"].values,
+        "T2TeamID": canonical["T1TeamID"].values,
+        "label": 1 - canonical["label"].values,
+    })
+    result = pd.concat([canonical, mirror], ignore_index=True)
 
     counts = result["label"].value_counts()
     print(f"  Training pairs label distribution:\n{counts.to_string()}")
     assert len(counts) == 2, "label column has fewer than 2 classes — check input data"
+    assert counts[0] == counts[1], (
+        f"Symmetric pairs must produce exactly 50/50 label split, got {counts.to_dict()}"
+    )
 
     return result
 
@@ -161,7 +174,7 @@ def main() -> None:
         "training_pairs": n_training_pairs,
         "feature_matrix_shape": feature_matrix_shape,
         "wall_time_s": wall_time,
-        "submission_file": submission_file,
+        "submission_file": str(submission_file),
     }
     os.makedirs("outputs", exist_ok=True)
     history_path = os.path.join("outputs", "run_history.jsonl")
