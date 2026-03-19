@@ -34,7 +34,8 @@ optuna.logging.set_verbosity(optuna.logging.WARNING)
 _EXCLUDED = {"Season", "T1TeamID", "T2TeamID", "label", "seed_bucket"}
 
 
-def objective(trial: optuna.Trial, X, y, groups, cv_folds: int, random_seed: int) -> float:
+def objective(trial: optuna.Trial, X, y, groups, cv_folds: int, random_seed: int,
+              use_ensemble: bool = False, ensemble_lgbm_weight: float = 0.75) -> float:
     params = {
         "num_leaves": trial.suggest_int("num_leaves", 15, 63),
         "learning_rate": trial.suggest_float("learning_rate", 0.01, 0.1, log=True),
@@ -59,6 +60,12 @@ def objective(trial: optuna.Trial, X, y, groups, cv_folds: int, random_seed: int
         model = lgb.LGBMClassifier(**params)
         model.fit(X_train, y_train)
         y_prob = np.asarray(model.predict_proba(X_val))[:, 1]
+        if use_ensemble:
+            from sklearn.linear_model import LogisticRegression
+            lr = LogisticRegression(C=1.0, max_iter=1000, random_state=random_seed)
+            lr.fit(X_train, y_train)
+            y_prob_lr = np.asarray(lr.predict_proba(X_val))[:, 1]
+            y_prob = ensemble_lgbm_weight * y_prob + (1 - ensemble_lgbm_weight) * y_prob_lr
         briers.append(brier_score_loss(y_val, y_prob))
 
     return float(np.mean(briers))
@@ -97,11 +104,17 @@ def main() -> None:
 
     cv_folds = config.get("cv_folds", 5)
     random_seed = config.get("random_seed", 42)
+    use_ensemble = config.get("model", {}).get("use_ensemble", False)
+    ensemble_lgbm_weight = config.get("model", {}).get("ensemble_lgbm_weight", 0.75)
+    if use_ensemble:
+        print(f"  Ensemble blend active: LightGBM {ensemble_lgbm_weight:.0%} + LR {1-ensemble_lgbm_weight:.0%}")
 
     print(f"\nStarting Optuna search: {args.n_trials} trials, {cv_folds}-fold CV ...")
     study = optuna.create_study(direction="minimize")
     study.optimize(
-        lambda trial: objective(trial, X, y, groups, cv_folds, random_seed),
+        lambda trial: objective(trial, X, y, groups, cv_folds, random_seed,
+                                use_ensemble=use_ensemble,
+                                ensemble_lgbm_weight=ensemble_lgbm_weight),
         n_trials=args.n_trials,
         show_progress_bar=True,
     )

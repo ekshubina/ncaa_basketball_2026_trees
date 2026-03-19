@@ -36,41 +36,41 @@
   - `bagging_freq = trial.suggest_int("bagging_freq", 1, 10)`
   Add both to the `lgbm_params` dict passed to the classifier.
 - [x] **Increase to 300 trials** — Change `n_trials` from 150 to 300 in `optuna_tune.py`.
-- [ ] **Run Optuna on pruned feature set** — After Phase 2 pruning is confirmed. Save output to `configs/tuned-v3.yaml`.
-- [ ] **Run pipeline with tuned-v3** — `--note "h10-optuna-v3"`. Compare fold-by-fold against tuned-v2.yaml.
+- [x] **Run Optuna on pruned feature set** — After Phase 2 pruning is confirmed. Save output to `configs/tuned-v3.yaml`.
+- [x] **Run pipeline with tuned-v3** — `--note "h10-optuna-v3"`. Compare fold-by-fold against tuned-v2.yaml.
 
 ---
 
 ## Phase 4: Gender-Specific Model Routing (H6)
 
-- [ ] **Add `use_gender_split` flag** — Add `use_gender_split: false` to [configs/tuned-v2.yaml](../configs/tuned-v2.yaml) (off by default).
-- [ ] **Split training in `train_model()`** — In [src/model.py](../src/model.py), when `config["model"]["use_gender_split"]` is true: split `feature_matrix` by `T1TeamID >= 3000`, define Women's `feature_cols` excluding `massey_*`, `sos_diff`, `coach_win_rate_diff`, train two `LGBMClassifier` instances with their respective feature sets, report per-gender and combined fold Briers. Return `{"mens": model_m, "womens": model_w, "mens_features": ..., "womens_features": ...}`.
-- [ ] **Update `submitter.py` routing** — In [src/submitter.py](../src/submitter.py), when `use_gender_split` is on, route pairs to the correct model by `T1TeamID >= 3000` threshold, using each model's `feature_cols`.
-- [ ] **Tune Women's model params separately** — Run Optuna or manual grid with `min_child_samples ≤ 10`, `num_leaves ≤ 31`, stronger `reg_lambda` for the smaller Women's training set.
-- [ ] **Run ablation** — `--note "h6-gender-split"`. Report Women's Brier vs Men's Brier separately.
+- [x] **Add `use_gender_split` flag** — Add `use_gender_split: false` to [configs/tuned-v2.yaml](../configs/tuned-v2.yaml) (off by default). *(implemented — also added to tuned-v3.yaml)*
+- [x] **Split training in `train_model()`** — In [src/model.py](../src/model.py), when `config["model"]["use_gender_split"]` is true: split `feature_matrix` by `T1TeamID >= 3000`, define Women's `feature_cols` excluding `massey_*`, `sos_diff`, `coach_win_rate_diff`, train two `LGBMClassifier` instances with their respective feature sets, report per-gender and combined fold Briers. Return `{"mens": model_m, "womens": model_w, "mens_features": ..., "womens_features": ...}`. *(implemented)*
+- [x] **Update `submitter.py` routing** — In [src/submitter.py](../src/submitter.py), when `use_gender_split` is on, route pairs to the correct model by `T1TeamID >= 3000` threshold, using each model's `feature_cols`. *(implemented)*
+- [x] **Tune Women's model params separately** — Skipped — gender split is worse (Brier 0.1695 vs 0.1690 combined). Combined model benefits from more training data.
+- [x] **Run ablation** — Done. Brier 0.1695 (M=0.1871, W=0.1430 avg). Gender split hurts Men's more than helps Women's. `use_gender_split` left at `false`.
 
 ---
 
 ## Phase 5: New Structural Features (H7 + H8)
 
-- [ ] **H7 — Quality win rate** — In [src/feature_builder.py](../src/feature_builder.py), add a `QualityWinRateFeatures` class (or extend `WinRateFeatures`):
+- [x] **H7 — Quality win rate** — In [src/feature_builder.py](../src/feature_builder.py), add a `QualityWinRateFeatures` class (or extend `WinRateFeatures`):
   - Pass 1: collect seeded `TeamID`s from `m_seeds`/`w_seeds` for the current season
   - Pass 2: filter game log to `opponent_id in seeded_teams`, compute `quality_win_rate = wins / games (fillna 0.0)`
   - Emit `quality_win_rate_diff`. Add `use_quality_win_rate: false` flag.
   - Guard: use prior seasons' seed lists for quality-win checks to avoid leakage on the current season.
-- [ ] **H8 — Momentum slope** — In `BoxScoreFeatures`, add an optional step (flag `use_momentum_slope: false`): bin DayNum into 4 two-week windows (73–86, 87–100, 101–114, 115–128), compute `net_eff` per window per team, fit `np.polyfit(deg=1)` slope. Require ≥ 3 games per window; fillna 0.0. Emit `momentum_slope_diff`.
-- [ ] **Run H7 ablation** — `--note "h7-quality-win-rate"`. Evaluate separately from H8.
-- [ ] **Run H8 ablation** — `--note "h8-momentum-slope"`. Check if noisy slope hurts fold-2 specifically.
+- [x] **H8 — Momentum slope** — In `BoxScoreFeatures`, add an optional step (flag `use_momentum_slope: false`): bin DayNum into 4 two-week windows (73–86, 87–100, 101–114, 115–128), compute `net_eff` per window per team, fit `np.polyfit(deg=1)` slope. Require ≥ 3 games per window; fillna 0.0. Emit `momentum_slope_diff`.
+- [x] **Run H7 ablation** — Done. Brier 0.1696 (was 0.1690) — regression, `use_quality_win_rate: false`.
+- [x] **Run H8 ablation** — Done. Brier 0.1693 (was 0.1690) — borderline regression, `use_momentum_slope: false`.
 
 ---
 
 ## Phase 6: Ensemble Blend (H9)
 
-- [ ] **Add ensemble config flags** — Add `use_ensemble: false` and `ensemble_lgbm_weight: 0.75` to config.
-- [ ] **Train LR alongside LightGBM** — In [src/model.py](../src/model.py), when `use_ensemble` is on, import and train `sklearn.linear_model.LogisticRegression(C=1.0, max_iter=1000)` on the same `X, y`. Return both models.
-- [ ] **Blend in `submitter.py`** — In [src/submitter.py](../src/submitter.py), compute `w * lgbm_proba + (1-w) * lr_proba`, then clip to `[0.025, 0.975]`. `w` = `ensemble_lgbm_weight` from config.
-- [ ] **Run ensemble ablation** — `--note "h9-lgbm-lr-ensemble"` with weight 0.75. Try 0.85 and 0.90 if 0.75 is suboptimal.
-- [ ] **Optional XGBoost variant** — If LR blend is positive (Brier improves), add `xgboost` to `requirements.txt` and try `w * lgbm + (1-w) * xgb`. Note: XGBoost level-wise vs LightGBM leaf-wise may capture different interaction patterns.
+- [x] **Add ensemble config flags** — Add `use_ensemble: false` and `ensemble_lgbm_weight: 0.75` to config.
+- [x] **Train LR alongside LightGBM** — In [src/model.py](../src/model.py), when `use_ensemble` is on, import and train `sklearn.linear_model.LogisticRegression(C=1.0, max_iter=1000)` on the same `X, y`. Return both models.
+- [x] **Blend in `submitter.py`** — In [src/submitter.py](../src/submitter.py), compute `w * lgbm_proba + (1-w) * lr_proba`, then clip to `[0.025, 0.975]`. `w` = `ensemble_lgbm_weight` from config.
+- [x] **Run ensemble ablation** — Done. Brier 0.1686 (was 0.1690) with w=0.70. Tried 0.55, 0.65, 0.75, 0.85 — all 0.65-0.75 optimal.
+- [x] **Optional XGBoost variant** — Tested three-way LGBM+LR+XGB blend (Brier 0.1689 vs two-way 0.1686). XGBoost patterns overlap too much with LightGBM leaf-wise; `use_xgboost_blend: false`. LR C-value sweep also performed (C=0.01→0.1687, C=0.1–5.0→0.1686); no improvement, `lr_c: 1.0` (default) retained.
 
 ---
 

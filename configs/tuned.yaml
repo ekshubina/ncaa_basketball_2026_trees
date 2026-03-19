@@ -6,23 +6,38 @@ features:
   use_coach_history: true
   use_late_season_form: true
   use_win_rate: true
+  use_quality_win_rate: false
+  use_momentum_slope: false
   use_conf_tourney: true
   massey_top_n_systems: 0
+  use_massey_individuals: true
 tourney_history_window: 5
 model:
   split_gender: false
-  n_estimators: 334
-  learning_rate: 0.011033639687343144
+  use_gender_split: false
+  n_estimators: 442
+  learning_rate: 0.062071831466594056
   max_depth: 6
-  num_leaves: 15
-  min_child_samples: 23
-  subsample: 0.7159517712310709
-  colsample_bytree: 0.7527709689713322
-  reg_alpha: 0.1
-  reg_lambda: 2.062388306821944
-  use_recency_weights: true
+  num_leaves: 63
+  min_child_samples: 13
+  subsample: 0.9584956905764844
+  colsample_bytree: 0.8969210270095377
+  reg_alpha: 0.4180957912375641
+  reg_lambda: 0.16218114560311345
+  use_recency_weights: false
+  min_split_gain: 0.09023799297239928
+  bagging_freq: 10
+  use_ensemble: true
+  ensemble_lgbm_weight: 0.7
+  use_xgboost_blend: false
 cv_folds: 5
 random_seed: 42
 submission_stage: 1
 warn_threshold: 0.193
 cache_features: false
+disabled_features:
+- conf_tourney_wins_diff
+- fg3a_rate_diff
+- assist_rate_diff
+- fg3_pct_diff
+- late_net_pts_diff

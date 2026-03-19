@@ -376,6 +376,61 @@ class BoxScoreFeatures:
 
             return_cols += ["late_fg_pct_diff", "late_net_pts_diff", "late_off_eff_diff", "late_def_eff_diff", "late_net_eff_diff"]
 
+        if self.config.get("features", {}).get("use_momentum_slope", False):
+            windows = [(73, 86), (87, 100), (101, 114), (115, 128)]
+
+            def compute_momentum_slope(df_season: pd.DataFrame) -> pd.Series:
+                """Compute momentum slope from net efficiency trend across 4 time windows."""
+                if df_season.empty:
+                    return pd.Series(dtype=float)
+
+                slopes = {}
+                all_teams = set(df_season["WTeamID"].tolist() + df_season["LTeamID"].tolist())
+
+                for team_id in all_teams:
+                    eff_by_window = []
+                    valid = True
+                    for (d_lo, d_hi) in windows:
+                        window_df = df_season[
+                            (df_season["DayNum"] >= d_lo) & (df_season["DayNum"] <= d_hi)
+                        ]
+                        # Team's games in this window
+                        w_games = window_df[window_df["WTeamID"] == team_id]
+                        l_games = window_df[window_df["LTeamID"] == team_id]
+                        n_games = len(w_games) + len(l_games)
+                        if n_games < 3:
+                            valid = False
+                            break
+                        # Net efficiency = (PTS scored - PTS allowed) / possessions approximation
+                        pts_w = w_games["WScore"].sum()
+                        opp_w = w_games["LScore"].sum()
+                        pts_l = l_games["LScore"].sum()
+                        opp_l = l_games["WScore"].sum()
+                        total_pts = pts_w + pts_l
+                        total_opp = opp_w + opp_l
+                        net_margin = (total_pts - total_opp) / n_games
+                        eff_by_window.append(net_margin)
+
+                    if valid and len(eff_by_window) == 4:
+                        slope = float(np.polyfit([0, 1, 2, 3], eff_by_window, deg=1)[0])
+                        slopes[team_id] = slope
+
+                return pd.Series(slopes)
+
+            m_slopes = compute_momentum_slope(m_df_s)
+            w_slopes = compute_momentum_slope(w_df_s)
+
+            result["t1_momentum_slope"] = result["T1TeamID"].map(m_slopes).fillna(0.0)
+            result.loc[is_womens, "t1_momentum_slope"] = (
+                result.loc[is_womens, "T1TeamID"].map(w_slopes).fillna(0.0)
+            )
+            result["t2_momentum_slope"] = result["T2TeamID"].map(m_slopes).fillna(0.0)
+            result.loc[is_womens, "t2_momentum_slope"] = (
+                result.loc[is_womens, "T2TeamID"].map(w_slopes).fillna(0.0)
+            )
+            result["momentum_slope_diff"] = result["t1_momentum_slope"] - result["t2_momentum_slope"]
+            return_cols.append("momentum_slope_diff")
+
         return result[return_cols]
 
 
@@ -719,6 +774,82 @@ class SeasonWinRateFeatures:
         return result[["Season", "T1TeamID", "T2TeamID", "win_rate_diff", "wins_diff", "sos_diff"]]
 
 
+class QualityWinRateFeatures:
+    """Compute win rate against tournament-quality opponents (seeded teams from prior season)."""
+
+    def __init__(self, config: dict) -> None:
+        self.config = config
+
+    def transform(self, data: DataBundle, pairs: pd.DataFrame, season: int) -> pd.DataFrame:
+        """Return quality_win_rate_diff per pair.
+
+        'Quality opponent' = a team that was seeded in the PRIOR season's NCAA tournament.
+        This avoids leakage (we cannot know the current season's tournament participants at
+        feature-build time). Uses DayNum <= 132.
+        """
+        prior_season = season - 1
+
+        # Get seeded teams from the PRIOR season to use as "quality opponent" proxies
+        m_prior_seeds = data["m_seeds"][data["m_seeds"]["Season"] == prior_season]["TeamID"].unique()
+        w_prior_seeds = data["w_seeds"][data["w_seeds"]["Season"] == prior_season]["TeamID"].unique()
+        m_quality_set = set(m_prior_seeds)
+        w_quality_set = set(w_prior_seeds)
+
+        def compute_quality_win_rate(compact_df: pd.DataFrame, quality_set: set) -> pd.Series:
+            """Returns per-team win rate vs quality opponents (teams in quality_set)."""
+            if compact_df.empty or not quality_set:
+                return pd.Series(dtype=float)
+
+            # Filter to games where at least one team is a quality opponent
+            vs_quality = compact_df[
+                compact_df["WTeamID"].isin(quality_set) | compact_df["LTeamID"].isin(quality_set)
+            ].copy()
+
+            if vs_quality.empty:
+                return pd.Series(dtype=float)
+
+            # Win team view: WTeamID won against LTeamID (quality opponent check: LTeamID in quality_set)
+            w_vs_quality = vs_quality[vs_quality["LTeamID"].isin(quality_set)][["WTeamID"]].copy()
+            w_vs_quality["is_win"] = 1
+            w_vs_quality = w_vs_quality.rename(columns={"WTeamID": "TeamID"})
+
+            l_vs_quality = vs_quality[vs_quality["WTeamID"].isin(quality_set)][["LTeamID"]].copy()
+            l_vs_quality["is_win"] = 0
+            l_vs_quality = l_vs_quality.rename(columns={"LTeamID": "TeamID"})
+
+            all_vs_quality = pd.concat([w_vs_quality, l_vs_quality], ignore_index=True)
+            if all_vs_quality.empty:
+                return pd.Series(dtype=float)
+
+            agg = all_vs_quality.groupby("TeamID").agg(
+                wins=("is_win", "sum"),
+                games=("is_win", "count"),
+            )
+            quality_win_rate = (agg["wins"] / agg["games"].replace(0, np.nan)).fillna(0.0)
+            return quality_win_rate
+
+        m_compact_s = data["m_compact"][
+            (data["m_compact"]["Season"] == season) & (data["m_compact"]["DayNum"] <= 132)
+        ]
+        w_compact_s = data["w_compact"][
+            (data["w_compact"]["Season"] == season) & (data["w_compact"]["DayNum"] <= 132)
+        ]
+
+        m_qwr = compute_quality_win_rate(m_compact_s, m_quality_set)
+        w_qwr = compute_quality_win_rate(w_compact_s, w_quality_set)
+
+        result = pairs[["Season", "T1TeamID", "T2TeamID"]].copy()
+        is_womens = result["T1TeamID"] >= _WOMENS_ID_THRESHOLD
+
+        result["t1_qwr"] = result["T1TeamID"].map(m_qwr).fillna(0.0)
+        result.loc[is_womens, "t1_qwr"] = result.loc[is_womens, "T1TeamID"].map(w_qwr).fillna(0.0)
+        result["t2_qwr"] = result["T2TeamID"].map(m_qwr).fillna(0.0)
+        result.loc[is_womens, "t2_qwr"] = result.loc[is_womens, "T2TeamID"].map(w_qwr).fillna(0.0)
+        result["quality_win_rate_diff"] = result["t1_qwr"] - result["t2_qwr"]
+
+        return result[["Season", "T1TeamID", "T2TeamID", "quality_win_rate_diff"]]
+
+
 class ConferenceTourneyFeatures:
     """Compute conference tournament wins and championship indicators per pair (Men's only)."""
 
@@ -850,6 +981,11 @@ def build_features(
         if feature_flags.get("use_win_rate", True):
             feature_dfs.append(
                 SeasonWinRateFeatures(config).transform(data, season_pairs, season)
+            )
+
+        if feature_flags.get("use_quality_win_rate", False):
+            feature_dfs.append(
+                QualityWinRateFeatures(config).transform(data, season_pairs, season)
             )
 
         if feature_flags.get("use_conf_tourney", False):

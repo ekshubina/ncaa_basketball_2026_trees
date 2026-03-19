@@ -41,11 +41,36 @@ def write_submission(model, feature_cols: list, data: dict, config: dict) -> Pat
     # Build inference feature matrix — label_col=None signals no label present
     feature_matrix = build_features(data, inference_pairs, config, label_col=None)
 
-    # Select only the columns used during training, preserving order
-    X_inf = feature_matrix[feature_cols]
+    use_gender_split = config.get("model", {}).get("use_gender_split", False)
+    if use_gender_split and isinstance(model, dict):
+        is_womens = feature_matrix["T1TeamID"] >= 3000
+        proba = np.zeros(len(feature_matrix))
 
-    # Predict P(T1 wins) and clip to avoid extreme log-loss penalty
-    proba = model.predict_proba(X_inf)[:, 1]
+        mens_mask = ~is_womens
+        if mens_mask.any():
+            X_mens = feature_matrix.loc[mens_mask, feature_cols]
+            proba[mens_mask.values] = model["mens"].predict_proba(X_mens)[:, 1]
+
+        womens_mask = is_womens
+        if womens_mask.any():
+            womens_feature_cols = model.get("womens_feature_cols", feature_cols)
+            X_womens = feature_matrix.loc[womens_mask, womens_feature_cols]
+            proba[womens_mask.values] = model["womens"].predict_proba(X_womens)[:, 1]
+    else:
+        X_inf = feature_matrix[feature_cols]
+        use_ensemble = config.get("model", {}).get("use_ensemble", False)
+        if use_ensemble and isinstance(model, dict) and "lgbm" in model:
+            w = model.get("ensemble_lgbm_weight", 0.75)
+            proba_lgbm = model["lgbm"].predict_proba(X_inf)[:, 1]
+            proba_lr = np.asarray(model["lr"].predict_proba(X_inf))[:, 1]
+            if model.get("use_xgboost_blend", False) and "xgb" in model:
+                proba_xgb = np.asarray(model["xgb"].predict_proba(X_inf))[:, 1]
+                r = (1 - w) / 2
+                proba = w * proba_lgbm + r * proba_lr + r * proba_xgb
+            else:
+                proba = w * proba_lgbm + (1 - w) * proba_lr
+        else:
+            proba = model.predict_proba(X_inf)[:, 1]
     proba = np.clip(proba, 0.025, 0.975)
 
     # Reconstruct IDs in "SSSS_lowerID_higherID" format (T1TeamID < T2TeamID by convention)

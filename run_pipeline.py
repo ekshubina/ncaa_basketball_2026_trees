@@ -147,7 +147,11 @@ def main() -> None:
 
     # Feature importance (gain) printout
     try:
-        importances = model._lgbm.booster_.feature_importance(importance_type="gain")
+        if isinstance(model, dict):
+            lgbm_ref = model.get("mens", model.get("lgbm", next(iter(model.values()))))
+        else:
+            lgbm_ref = model
+        importances = lgbm_ref._lgbm.booster_.feature_importance(importance_type="gain")
         sorted_idx = np.argsort(importances)[::-1]
         top_gain = importances[sorted_idx[0]] if len(sorted_idx) > 0 else 1
         print("\n=== Feature Importances (gain) ===")
@@ -176,7 +180,8 @@ def main() -> None:
     # ------------------------------------------------------------------
     wall_time = round(time.time() - pipeline_start, 1)
     try:
-        raw_importances = model._lgbm.booster_.feature_importance(importance_type="gain")
+        lgbm_model = model["mens"]._lgbm if isinstance(model, dict) else model._lgbm
+        raw_importances = lgbm_model.booster_.feature_importance(importance_type="gain")
         feature_importances_dict = dict(zip(feature_cols, [float(v) for v in raw_importances]))
     except Exception:
         feature_importances_dict = {}

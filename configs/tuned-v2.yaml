@@ -12,6 +12,7 @@ features:
 tourney_history_window: 5
 model:
   split_gender: false
+  use_gender_split: false
   n_estimators: 169
   learning_rate: 0.02615440846520361
   max_depth: 4
