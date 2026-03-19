@@ -67,6 +67,11 @@ def write_submission(model, feature_cols: list, data: dict, config: dict) -> Pat
                 proba_xgb = np.asarray(model["xgb"].predict_proba(X_inf))[:, 1]
                 r = (1 - w) / 2
                 proba = w * proba_lgbm + r * proba_lr + r * proba_xgb
+            elif model.get("use_catboost_blend", False) and "catboost" in model:
+                proba_cat = np.asarray(model["catboost"].predict_proba(X_inf.values))[:, 1]
+                cat_w = model.get("catboost_weight", 0.2)
+                lr_w = max(0.0, 1.0 - w - cat_w)
+                proba = w * proba_lgbm + cat_w * proba_cat + lr_w * proba_lr
             else:
                 proba = w * proba_lgbm + (1 - w) * proba_lr
         else:

@@ -186,6 +186,7 @@ def train_and_evaluate(feature_matrix: pd.DataFrame, config: dict) -> tuple:
             y_prob_lr = np.asarray(lr_fold.predict_proba(X_val))[:, 1]
             w = config.get("model", {}).get("ensemble_lgbm_weight", 0.75)
             use_xgb = config.get("model", {}).get("use_xgboost_blend", False)
+            use_cat = config.get("model", {}).get("use_catboost_blend", False)
             if use_xgb:
                 import xgboost as xgb_lib
                 xgb_fold = xgb_lib.XGBClassifier(
@@ -197,6 +198,18 @@ def train_and_evaluate(feature_matrix: pd.DataFrame, config: dict) -> tuple:
                 y_prob_xgb = np.asarray(xgb_fold.predict_proba(X_val))[:, 1]
                 r = (1 - w) / 2
                 y_prob = w * y_prob_lgbm + r * y_prob_lr + r * y_prob_xgb
+            elif use_cat:
+                from catboost import CatBoostClassifier as _CatBoost
+                cfg_seed = config.get("random_seed", 42)
+                cat_fold = _CatBoost(
+                    iterations=300, learning_rate=0.05, depth=4,
+                    loss_function="Logloss", verbose=0, random_seed=cfg_seed,
+                )
+                cat_fold.fit(X_train.values, y_train)
+                y_prob_cat = np.asarray(cat_fold.predict_proba(X_val.values))[:, 1]
+                cat_w = config.get("model", {}).get("catboost_weight", 0.2)
+                lr_w = max(0.0, 1.0 - w - cat_w)
+                y_prob = w * y_prob_lgbm + cat_w * y_prob_cat + lr_w * y_prob_lr
             else:
                 y_prob = w * y_prob_lgbm + (1 - w) * y_prob_lr
         else:
@@ -227,6 +240,7 @@ def train_and_evaluate(feature_matrix: pd.DataFrame, config: dict) -> tuple:
         lr_model.fit(X, y)
         ensemble_weight = config.get("model", {}).get("ensemble_lgbm_weight", 0.75)
         use_xgb = config.get("model", {}).get("use_xgboost_blend", False)
+        use_cat = config.get("model", {}).get("use_catboost_blend", False)
         if use_xgb:
             import xgboost as xgb_lib
             xgb_model = xgb_lib.XGBClassifier(
@@ -241,6 +255,23 @@ def train_and_evaluate(feature_matrix: pd.DataFrame, config: dict) -> tuple:
                 "xgb": xgb_model,
                 "ensemble_lgbm_weight": ensemble_weight,
                 "use_xgboost_blend": True,
+            }, mean_brier, feature_cols, brier_scores
+        if use_cat:
+            from catboost import CatBoostClassifier as _CatBoost
+            cfg_seed = config.get("random_seed", 42)
+            cat_model = _CatBoost(
+                iterations=300, learning_rate=0.05, depth=4,
+                loss_function="Logloss", verbose=0, random_seed=cfg_seed,
+            )
+            cat_model.fit(X.values, y)
+            cat_w = config.get("model", {}).get("catboost_weight", 0.2)
+            return {
+                "lgbm": calibrated,
+                "lr": lr_model,
+                "catboost": cat_model,
+                "ensemble_lgbm_weight": ensemble_weight,
+                "catboost_weight": cat_w,
+                "use_catboost_blend": True,
             }, mean_brier, feature_cols, brier_scores
         return {
             "lgbm": calibrated,

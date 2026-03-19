@@ -908,6 +908,218 @@ class ConferenceTourneyFeatures:
         return result[["Season", "T1TeamID", "T2TeamID", "conf_tourney_wins_diff"]]
 
 
+class EloFeatures:
+    """Compute season-end Elo ratings per team, producing t1_elo_diff and t1_elo_winrate_diff."""
+
+    def __init__(self, config: dict) -> None:
+        self.config = config
+
+    def transform(self, data: DataBundle, pairs: pd.DataFrame, season: int) -> pd.DataFrame:
+        """Return Elo diff features for every pair in the given season.
+
+        Elo resets to 1500 at the start of each season. Games are processed in DayNum order
+        (DayNum <= 132 only). K_eff = K_base * ln(min(margin, 20) + 1).
+        Men's uses m_compact; Women's uses w_compact. Missing teams default to 1500 (0 diff).
+        """
+        k_base = self.config.get("features", {}).get("elo_k_base", 20)
+
+        def compute_elo(compact_df: pd.DataFrame) -> dict:
+            season_games = compact_df[
+                (compact_df["Season"] == season) & (compact_df["DayNum"] <= 132)
+            ].sort_values("DayNum")
+            elo: dict = {}
+            for row in season_games.itertuples(index=False):
+                w_id, l_id = row.WTeamID, row.LTeamID
+                margin = abs(row.WScore - row.LScore)
+                w_elo = elo.get(w_id, 1500.0)
+                l_elo = elo.get(l_id, 1500.0)
+                e_w = 1.0 / (1.0 + 10.0 ** ((l_elo - w_elo) / 400.0))
+                k_eff = k_base * np.log(min(margin, 20) + 1)
+                elo[w_id] = w_elo + k_eff * (1.0 - e_w)
+                elo[l_id] = l_elo - k_eff * (1.0 - e_w)
+            return elo
+
+        m_elo = compute_elo(data["m_compact"])
+        w_elo = compute_elo(data["w_compact"])
+
+        result = pairs[["Season", "T1TeamID", "T2TeamID"]].copy()
+        is_womens = result["T1TeamID"] >= _WOMENS_ID_THRESHOLD
+
+        result["t1_elo"] = result["T1TeamID"].map(m_elo).fillna(1500.0)
+        result.loc[is_womens, "t1_elo"] = (
+            result.loc[is_womens, "T1TeamID"].map(w_elo).fillna(1500.0)
+        )
+        result["t2_elo"] = result["T2TeamID"].map(m_elo).fillna(1500.0)
+        result.loc[is_womens, "t2_elo"] = (
+            result.loc[is_womens, "T2TeamID"].map(w_elo).fillna(1500.0)
+        )
+
+        result["t1_elo_diff"] = result["t1_elo"] - result["t2_elo"]
+        result["t1_elo_winrate_diff"] = 1.0 / (1.0 + 10.0 ** (-result["t1_elo_diff"] / 400.0))
+
+        return result[["Season", "T1TeamID", "T2TeamID", "t1_elo_diff", "t1_elo_winrate_diff"]]
+
+
+class PythagoreanFeatures:
+    """Compute Pythagorean win expectation per team, producing pyth_exp_diff."""
+
+    def __init__(self, config: dict) -> None:
+        self.config = config
+
+    def transform(self, data: DataBundle, pairs: pd.DataFrame, season: int) -> pd.DataFrame:
+        """Return pyth_exp_diff for every pair in the given season.
+
+        Pythagorean expectation: PF^11.5 / (PF^11.5 + PA^11.5).
+        Computed from regular-season games with DayNum <= 132.
+        Men's uses m_compact; Women's uses w_compact.
+        """
+        exponent = 11.5
+
+        def compute_pyth(compact_df: pd.DataFrame) -> pd.Series:
+            season_games = compact_df[
+                (compact_df["Season"] == season) & (compact_df["DayNum"] <= 132)
+            ]
+            if season_games.empty:
+                return pd.Series(dtype=float)
+            w_pf = season_games.groupby("WTeamID")["WScore"].sum()
+            w_pa = season_games.groupby("WTeamID")["LScore"].sum()
+            l_pf = season_games.groupby("LTeamID")["LScore"].sum()
+            l_pa = season_games.groupby("LTeamID")["WScore"].sum()
+            pf = w_pf.add(l_pf, fill_value=0.0)
+            pa = w_pa.add(l_pa, fill_value=0.0)
+            all_teams = pf.index.union(pa.index)
+            pf = pf.reindex(all_teams, fill_value=0.0)
+            pa = pa.reindex(all_teams, fill_value=0.0)
+            pf_exp = pf ** exponent
+            pa_exp = pa ** exponent
+            denom = (pf_exp + pa_exp).replace(0, np.nan)
+            return (pf_exp / denom).fillna(0.5)
+
+        m_pyth = compute_pyth(data["m_compact"])
+        w_pyth = compute_pyth(data["w_compact"])
+
+        result = pairs[["Season", "T1TeamID", "T2TeamID"]].copy()
+        is_womens = result["T1TeamID"] >= _WOMENS_ID_THRESHOLD
+
+        result["t1_pyth"] = result["T1TeamID"].map(m_pyth).fillna(0.5)
+        result.loc[is_womens, "t1_pyth"] = (
+            result.loc[is_womens, "T1TeamID"].map(w_pyth).fillna(0.5)
+        )
+        result["t2_pyth"] = result["T2TeamID"].map(m_pyth).fillna(0.5)
+        result.loc[is_womens, "t2_pyth"] = (
+            result.loc[is_womens, "T2TeamID"].map(w_pyth).fillna(0.5)
+        )
+        result["pyth_exp_diff"] = result["t1_pyth"] - result["t2_pyth"]
+
+        return result[["Season", "T1TeamID", "T2TeamID", "pyth_exp_diff"]]
+
+
+class SeedMatchupFeatures:
+    """Compute historical seed-pair win rate from prior tournament results."""
+
+    def __init__(self, config: dict) -> None:
+        self.config = config
+
+    def transform(self, data: DataBundle, pairs: pd.DataFrame, season: int) -> pd.DataFrame:
+        """Return seed_matchup_hist_rate for every pair.
+
+        Builds {(s1, s2): [lower_seed_wins, total]} from seasons < S (leakage guard).
+        Canonical: s1 <= s2 (lower seed number = better team).
+        win_rate = P(better-seeded team wins).
+        Women's pairs prefer Women's table; fall back to Men's when count < threshold.
+        Default fill: 0.5 for unseen seed pairs.
+        """
+        fallback_threshold = self.config.get("features", {}).get(
+            "seed_matchup_fallback_threshold", 3
+        )
+
+        def build_counts(tourney_df: pd.DataFrame, seeds_df: pd.DataFrame) -> dict:
+            hist = tourney_df[tourney_df["Season"] < season][["Season", "WTeamID", "LTeamID"]].copy()
+            if hist.empty:
+                return {}
+            seeds = seeds_df[seeds_df["Season"] < season][["Season", "TeamID", "Seed"]].copy()
+            seeds["seed_int"] = seeds["Seed"].apply(_parse_seed)
+            hist = hist.merge(
+                seeds[["Season", "TeamID", "seed_int"]].rename(
+                    columns={"TeamID": "WTeamID", "seed_int": "w_seed"}
+                ),
+                on=["Season", "WTeamID"],
+                how="left",
+            )
+            hist = hist.merge(
+                seeds[["Season", "TeamID", "seed_int"]].rename(
+                    columns={"TeamID": "LTeamID", "seed_int": "l_seed"}
+                ),
+                on=["Season", "LTeamID"],
+                how="left",
+            )
+            hist = hist.dropna(subset=["w_seed", "l_seed"])
+            hist["w_seed"] = hist["w_seed"].astype(int)
+            hist["l_seed"] = hist["l_seed"].astype(int)
+            hist["s1"] = hist[["w_seed", "l_seed"]].min(axis=1)
+            hist["s2"] = hist[["w_seed", "l_seed"]].max(axis=1)
+            hist["lower_won"] = (hist["w_seed"] <= hist["l_seed"]).astype(int)
+            grp = hist.groupby(["s1", "s2"]).agg(
+                wins=("lower_won", "sum"),
+                total=("lower_won", "count"),
+            )
+            return {
+                (int(idx[0]), int(idx[1])): [int(r["wins"]), int(r["total"])]
+                for idx, r in grp.iterrows()
+            }
+
+        m_counts = build_counts(data["m_tourney_compact"], data["m_seeds"])
+        w_counts = build_counts(data["w_tourney_compact"], data["w_seeds"])
+
+        def to_rate(counts: dict) -> dict:
+            return {k: v[0] / v[1] if v[1] > 0 else 0.5 for k, v in counts.items()}
+
+        m_rates = to_rate(m_counts)
+        w_rates = to_rate(w_counts)
+
+        m_seeds_s = data["m_seeds"][data["m_seeds"]["Season"] == season].copy()
+        w_seeds_s = data["w_seeds"][data["w_seeds"]["Season"] == season].copy()
+        m_seeds_s["seed_int"] = m_seeds_s["Seed"].apply(_parse_seed)
+        w_seeds_s["seed_int"] = w_seeds_s["Seed"].apply(_parse_seed)
+        m_seed_map: dict = m_seeds_s.set_index("TeamID")["seed_int"].to_dict()
+        w_seed_map: dict = w_seeds_s.set_index("TeamID")["seed_int"].to_dict()
+
+        result = pairs[["Season", "T1TeamID", "T2TeamID"]].copy()
+        is_womens = result["T1TeamID"] >= _WOMENS_ID_THRESHOLD
+
+        result["t1_s"] = result["T1TeamID"].map(m_seed_map).fillna(16).astype(int)
+        result.loc[is_womens, "t1_s"] = (
+            result.loc[is_womens, "T1TeamID"].map(w_seed_map).fillna(16).astype(int)
+        )
+        result["t2_s"] = result["T2TeamID"].map(m_seed_map).fillna(16).astype(int)
+        result.loc[is_womens, "t2_s"] = (
+            result.loc[is_womens, "T2TeamID"].map(w_seed_map).fillna(16).astype(int)
+        )
+        result["s1"] = result[["t1_s", "t2_s"]].min(axis=1)
+        result["s2"] = result[["t1_s", "t2_s"]].max(axis=1)
+        result["t1_is_lower"] = result["t1_s"] <= result["t2_s"]
+
+        def lookup_rate(row) -> float:
+            key = (int(row.s1), int(row.s2))
+            is_w = row.T1TeamID >= _WOMENS_ID_THRESHOLD
+            if is_w:
+                total = w_counts.get(key, [0, 0])[1]
+                rate = (
+                    w_rates.get(key, 0.5)
+                    if total >= fallback_threshold
+                    else m_rates.get(key, 0.5)
+                )
+            else:
+                rate = m_rates.get(key, 0.5)
+            return rate if row.t1_is_lower else (1.0 - rate)
+
+        result["seed_matchup_hist_rate"] = [
+            lookup_rate(r) for r in result.itertuples(index=False)
+        ]
+
+        return result[["Season", "T1TeamID", "T2TeamID", "seed_matchup_hist_rate"]]
+
+
 def build_features(
     data: DataBundle,
     pairs: pd.DataFrame,
@@ -991,6 +1203,21 @@ def build_features(
         if feature_flags.get("use_conf_tourney", False):
             feature_dfs.append(
                 ConferenceTourneyFeatures(config).transform(data, season_pairs, season)
+            )
+
+        if feature_flags.get("use_elo", False):
+            feature_dfs.append(
+                EloFeatures(config).transform(data, season_pairs, season)
+            )
+
+        if feature_flags.get("use_pythagorean", False):
+            feature_dfs.append(
+                PythagoreanFeatures(config).transform(data, season_pairs, season)
+            )
+
+        if feature_flags.get("use_seed_matchup", False):
+            feature_dfs.append(
+                SeedMatchupFeatures(config).transform(data, season_pairs, season)
             )
 
         # Merge each feature group onto the base frame
