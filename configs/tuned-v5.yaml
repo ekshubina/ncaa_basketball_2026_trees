@@ -32,7 +32,7 @@ model:
   use_xgboost_blend: false
 cv_folds: 5
 random_seed: 42
-submission_stage: 1
+submission_stage: 2
 warn_threshold: 0.193
 cache_features: false
 disabled_features:
