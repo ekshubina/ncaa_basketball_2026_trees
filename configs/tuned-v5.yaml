@@ -9,9 +9,6 @@ features:
   use_quality_win_rate: false
   use_momentum_slope: false
   use_conf_tourney: true
-  use_elo: true
-  use_pythagorean: true
-  use_seed_matchup: true
   massey_top_n_systems: 0
   use_massey_individuals: true
 tourney_history_window: 5
@@ -33,8 +30,6 @@ model:
   use_ensemble: true
   ensemble_lgbm_weight: 0.6
   use_xgboost_blend: false
-  use_catboost_blend: false
-  catboost_weight: 0.2
 cv_folds: 5
 random_seed: 42
 submission_stage: 2
